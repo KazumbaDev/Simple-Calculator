@@ -24,7 +24,8 @@ from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
 from kivy.uix.textinput import TextInput
 
-from sympy_basic_parser import calculate
+from sympy import sstr
+from sympy_basic_parser import calculate, is_exact_nice
 
 
 # ─────────────────────────────────────────────────────────────
@@ -54,29 +55,41 @@ Window.clearcolor = WINDOW_BG
 # ─────────────────────────────────────────────────────────────
 class UI:
     # Root
-    ROOT_PADDING = [dp(0), dp(0), dp(0), dp(0)] #14, 24, 14, 14
-    ROOT_SPACING = dp(0) #12
+    ROOT_PADDING = [dp(0), dp(0), dp(0), dp(0)]
+    ROOT_SPACING = dp(0)
 
     # Ekran
-    DISPLAY_PANEL_RADIUS = dp(0) #26
-    DISPLAY_PANEL_HEIGHT = dp(200) #190
-    DISPLAY_PANEL_PADDING = dp(18) #18
-    DISPLAY_PANEL_SPACING = dp(4) #4
+    DISPLAY_PANEL_RADIUS = dp(0)
+    DISPLAY_PANEL_HEIGHT = dp(200)
+    DISPLAY_PANEL_PADDING = dp(18)
+    DISPLAY_PANEL_SPACING = dp(4)
 
-    DISPLAY_FONT_SIZE = dp(28) #28
-    RESULT_FONT_SIZE = dp(40) #40
-    RESULT_HEIGHT = dp(30) #35
+    DISPLAY_FONT_SIZE = dp(28)
+    RESULT_FONT_SIZE = dp(40)
+    RESULT_HEIGHT = dp(30)
 
     INPUT_FONT_SIZE = dp(30)
     INPUT_PADDING = [dp(12), dp(10), dp(12), dp(10)]
     INPUT_HEIGHT = dp(58)
     INPUT_CURSOR_WIDTH = dp(2)
 
+    # Pasek dolny ekranu (RAD/DEG + ⋯)
+    BOTTOM_BAR_HEIGHT = dp(34)
+    BOTTOM_BAR_SPACING = dp(6)
+
+    # Przycisk trybu kątowego (DEG/RAD)
+    MODE_BTN_SIZE = (dp(56), dp(28))
+    MODE_BTN_FONT_SIZE = dp(13)
+
+    # Przycisk rozwijania
+    EXPAND_BTN_SIZE = (dp(34), dp(28))
+    EXPAND_BTN_FONT_SIZE = dp(18)
+
     # Klawiatura
-    KEYBOARD_PANEL_RADIUS = dp(0) #28
-    KEYBOARD_PANEL_PADDING = dp(2) #12
-    KEYBOARD_PANEL_SPACING = dp(0) #6
-    GRID_SPACING = dp(6) #6
+    KEYBOARD_PANEL_RADIUS = dp(0)
+    KEYBOARD_PANEL_PADDING = dp(2)
+    KEYBOARD_PANEL_SPACING = dp(4)
+    GRID_SPACING = dp(6)
 
     # Główne przyciski
     MAIN_BTN_NORMAL = (dp(75), dp(75))
@@ -84,25 +97,22 @@ class UI:
     MAIN_BTN_FONT_SIZE = dp(24)
 
     # Dodatkowe przyciski
-    EXTRA_BTN_SIZE = (dp(70), dp(36))
-    EXTRA_BTN_FONT_SIZE = dp(18)
+    EXTRA_BTN_SIZE = (dp(70), dp(34))
+    EXTRA_BTN_FONT_SIZE = dp(17)
 
     # Zakładki
-    PAGE_BTN_SIZE = (dp(70), dp(36))
+    PAGE_BTN_SIZE = (dp(70), dp(34))
     PAGE_BTN_FONT_SIZE = dp(14)
     PAGE_BAR_HEIGHT = dp(34)
-
-    # Przycisk rozwijania
-    EXPAND_BTN_SIZE = (dp(20), dp(20))
-    EXPAND_BTN_FONT_SIZE = dp(14)
 
     # Animacje
     BTN_ANIM_NORMAL = 0.12
     BTN_ANIM_EXPAND = 0.20
-    EXTRA_PANEL_ANIM = 0.22
+    EXTRA_PANEL_ANIM = 0.18
 
-    # Dół głównej siatki
-    MAIN_GRID_BOTTOM_PADDING = dp(100) #80
+    # Padding kontenera głównej siatki (góra, dół)
+    MAIN_GRID_TOP_PADDING = dp(8)
+    MAIN_GRID_BOTTOM_PADDING = dp(16)
 
     # Promienie
     BUTTON_RADIUS_SMALL = dp(10)
@@ -127,17 +137,64 @@ PAGE_LAYOUTS = {
         ("asin", "keyboard"), ("acos", "keyboard"), ("atan", "keyboard"), ("e", "keyboard"),
     ],
     "log": [
-        ("log", "op"), ("ln", "op"), ("10^", "op"), ("e^", "op"),
-        ("x²", "utility"), ("x³", "utility"), ("|x|", "utility"), ("1/x", "utility"),
+        ("log", "op"), ("ln", "op"), ("log2", "op"), ("10^", "op"),
+        ("e^", "op"), ("x²", "utility"), ("x³", "utility"), ("|x|", "utility"),
     ],
     "eq": [
-        ("=", "accent"), ("<", "op"), (">", "op"), ("≤", "op"),
+        ("factor", "utility"), ("<", "op"), (">", "op"), ("≤", "op"),
         ("≥", "op"), ("≠", "op"), ("solve", "utility"), ("x", "utility"),
     ],
     "misc": [
         ("%", "op"), ("!", "op"), ("rand", "utility"), ("ans", "utility"),
-        ("deg", "utility"), ("rad", "utility"), ("exp", "utility"), ("π", "utility"),
+        ("exp", "utility"), ("π", "utility"), ("e", "utility"), ("√", "utility"),
     ],
+}
+
+# ─────────────────────────────────────────────────────────────
+# MAPA: etykieta przycisku -> (wstawiany tekst, offset kursora od końca)
+#
+# offset = 0  -> kursor na końcu wstawionego tekstu
+# offset < 0  -> kursor cofnięty o |offset| znaków
+# ─────────────────────────────────────────────────────────────
+BUTTON_INSERTS: dict[str, tuple[str, int]] = {
+    # --- podstawowe ---
+    ",": (".", 0),
+    "π": ("pi", 0),
+    "e": ("E", 0),
+    "rand": ("Rational(1,2)", 0),
+
+    # --- potęgi / pierwiastki ---
+    "rt": ("root(", 0),         # root(8, 3)
+    "√": ("sqrt(", 0),          # sqrt(2)
+    "x²": ("**2", 0),
+    "x³": ("**3", 0),
+    "10^": ("10**", 0),
+    "e^": ("E**", 0),
+
+    # --- funkcje ---
+    "sin": ("sin(", 0),
+    "cos": ("cos(", 0),
+    "tan": ("tan(", 0),
+    "asin": ("asin(", 0),
+    "acos": ("acos(", 0),
+    "atan": ("atan(", 0),
+    "log": ("log(", 0),         # log(x) = log10 ; log(x, b) = log_b
+    "ln": ("ln(", 0),
+    "log2": ("log2(", 0),
+    "exp": ("exp(", 0),
+    "Abs": ("Abs(", 0),
+    "|x|": ("Abs(", 0),
+    "1/x": ("1/(", 0),
+    "factorial": ("factorial(", 0),
+
+    # --- równania / algebra ---
+    "solve": ("solve(", 0),
+    "factor": ("factor(", 0),
+    "x": ("x", 0),
+
+    # --- operatory ---
+    "%": ("/100", 0),
+    "!": ("!", 0),
 }
 
 
@@ -160,22 +217,30 @@ class Panel(BoxLayout):
 
 class RoundedRectButton(Button):
     def __init__(self, kind: str = "digit", **kwargs):
+        kwargs.setdefault("size", (dp(40), dp(40)))
         super().__init__(**kwargs)
         self.kind = kind
         self.background_normal = ""
         self.background_down = ""
         self.background_color = (0, 0, 0, 0)
         self.color = PALETTE["text"]
-        self.font_size = UI.MAIN_BTN_FONT_SIZE
+        self.font_size = kwargs.get("font_size", UI.MAIN_BTN_FONT_SIZE)
         self.bold = False
         self.size_hint = (None, None)
-        self.size = (dp(40), dp(40))
         self.halign = "center"
         self.valign = "middle"
+        self.shorten = False
+        self.padding = [dp(2), dp(2)]
         self.text_size = self.size
         self.bind(pos=self._redraw, size=self._redraw)
         self.bind(size=lambda inst, *_: setattr(inst, "text_size", inst.size))
         self.bind(state=self._redraw)
+        self.bind(pos=self._debug_pos, size=self._debug_pos)
+
+    def _debug_pos(self, *_):
+        if self.text in ("RAD", "DEG", "⋯"):
+            print(f"[POS] {self.text!r} pos={self.pos} size={self.size} right={self.right} top={self.top}")
+
 
     def _bg(self):
         base = PALETTE.get(self.kind, PALETTE["digit"])
@@ -237,10 +302,15 @@ class CalculatorRoot(BoxLayout):
         self.expanded = False
         self.active_page = "trig"
 
+        # Stan kalkulatora
+        self.degree_mode = False          # False = RAD, True = DEG
+        self._last_value = None           # ostatni wynik (Expr / list / None)
+
         self.grid = None
         self.extra_grid = None
         self.main_container = None
         self.extra_container = None
+        self.extra_anchor = None
         self.main_buttons: list[RoundedRectButton] = []
         self.extra_buttons: list[RoundedRectButton] = []
         self.page_buttons: dict[str, RoundedRectButton] = {}
@@ -252,9 +322,15 @@ class CalculatorRoot(BoxLayout):
         Clock.schedule_once(lambda dt: setattr(self.display, "focus", True), 0)
         self.bind(size=self._schedule_reflow)
 
+    # ─────────────────────────────────────────────────────────
+    # REFLOW
+    # ─────────────────────────────────────────────────────────
     def _schedule_reflow(self, *_):
         Clock.schedule_once(self._reflow_keyboard, 0)
 
+    # ─────────────────────────────────────────────────────────
+    # EKRAN
+    # ─────────────────────────────────────────────────────────
     def _build_display_area(self):
         self.display_panel = Panel(
             bg=PALETTE["screen"],
@@ -267,7 +343,9 @@ class CalculatorRoot(BoxLayout):
         self.display_panel.spacing = UI.DISPLAY_PANEL_SPACING
 
         self.display = ExpressionField(text="", font_size=UI.DISPLAY_FONT_SIZE)
-        self.display.bind(size=lambda inst, *_: setattr(inst, "text_size", (inst.width - dp(24), None)))
+        self.display.bind(
+            size=lambda inst, *_: setattr(inst, "text_size", (inst.width - dp(24), None))
+        )
 
         self.result = Label(
             text="",
@@ -280,22 +358,45 @@ class CalculatorRoot(BoxLayout):
         )
         self.result.bind(size=lambda inst, *_: setattr(inst, "text_size", inst.size))
 
-        bottom_bar = BoxLayout(size_hint_y=None, height=dp(34))
+        bottom_bar = BoxLayout(
+            size_hint_y=None,
+            height=UI.BOTTOM_BAR_HEIGHT,
+            spacing=UI.BOTTOM_BAR_SPACING,
+        )
+
+        # Tryb DEG/RAD (lewy dolny róg ekranu)
+        self.mode_btn = RoundedRectButton(
+            text="RAD",
+            kind="op",
+            size_hint=(None, None),
+            size=UI.MODE_BTN_SIZE,
+            font_size=UI.MODE_BTN_FONT_SIZE,
+        )
+        self.mode_btn.bind(on_press=self.toggle_degree)
+        bottom_bar.add_widget(self.mode_btn)
+
+        # Rozwijanie zakładek
         expand_btn = RoundedRectButton(
             text="⋯",
             kind="op",
+            size_hint=(None, None),
             size=UI.EXPAND_BTN_SIZE,
             font_size=UI.EXPAND_BTN_FONT_SIZE,
         )
         expand_btn.bind(on_press=self.toggle_expand)
         bottom_bar.add_widget(expand_btn)
-        bottom_bar.add_widget(BoxLayout())
+
+        bottom_bar.add_widget(BoxLayout(size_hint=(1, 1)))
 
         self.display_panel.add_widget(self.display)
         self.display_panel.add_widget(self.result)
         self.display_panel.add_widget(bottom_bar)
         self.add_widget(self.display_panel)
+        self._expand_btn_ref = expand_btn
 
+    # ─────────────────────────────────────────────────────────
+    # KLAWIATURA
+    # ─────────────────────────────────────────────────────────
     def _build_keyboard_area(self):
         self.keyboard_panel = Panel(
             bg=PALETTE["keyboard"],
@@ -306,21 +407,52 @@ class CalculatorRoot(BoxLayout):
         self.keyboard_panel.orientation = "vertical"
         self.keyboard_panel.spacing = UI.KEYBOARD_PANEL_SPACING
 
-        self.extra_container = BoxLayout(size_hint_y=None, height=0, opacity=0, disabled=True)
+        # --- panel dodatkowych przycisków (rozwijany) ---
+        self.extra_container = BoxLayout(
+            size_hint_y=None, height=0, opacity=0, disabled=True
+        )
         self.extra_container.orientation = "vertical"
         self.extra_container.spacing = UI.KEYBOARD_PANEL_SPACING
 
-        self.page_bar = BoxLayout(size_hint_y=None, height=UI.PAGE_BAR_HEIGHT, spacing=UI.GRID_SPACING)
+        # --- pasek zakładek ---
+        self.page_bar = AnchorLayout(
+            anchor_x="center",
+            anchor_y="center",
+            size_hint_y=None,
+            height=UI.PAGE_BAR_HEIGHT,
+        )
+        self.page_grid = GridLayout(
+            cols=4,
+            rows=1,
+            spacing=UI.GRID_SPACING,
+            size_hint=(None, None),
+            row_force_default=True,
+            col_force_default=True,
+            row_default_height=UI.PAGE_BTN_SIZE[1],
+            col_default_width=UI.PAGE_BTN_SIZE[0],
+            width=4 * UI.PAGE_BTN_SIZE[0] + 3 * UI.GRID_SPACING,
+            height=UI.PAGE_BTN_SIZE[1],
+        )
         for page, label in [("trig", "Trig"), ("log", "Log"), ("eq", "Eq"), ("misc", "More")]:
-            btn = RoundedRectButton(text=label, kind="op", font_size=UI.PAGE_BTN_FONT_SIZE)
+            btn = RoundedRectButton(
+                text=label, kind="op", font_size=UI.PAGE_BTN_FONT_SIZE
+            )
             btn.size = self._page_dims()
             btn.bind(on_press=self.set_page)
             self.page_buttons[page] = btn
-            self.page_bar.add_widget(btn)
+            self.page_grid.add_widget(btn)
+        self.page_bar.add_widget(self.page_grid)
 
-        self.extra_anchor = AnchorLayout(anchor_x="center", anchor_y="center")
+        # --- siatka dodatkowych przycisków ---
+        self.extra_anchor = AnchorLayout(
+            anchor_x="center",
+            anchor_y="center",
+            size_hint_y=None,
+            height=0,
+        )
         self.extra_grid = GridLayout(
             cols=4,
+            rows=2,
             spacing=UI.GRID_SPACING,
             size_hint=(None, None),
             row_force_default=True,
@@ -333,10 +465,15 @@ class CalculatorRoot(BoxLayout):
         self.extra_container.add_widget(self.page_bar)
         self.extra_container.add_widget(self.extra_anchor)
 
-        self.main_container = BoxLayout(size_hint_y=1, padding=[0, dp(8), 0, UI.MAIN_GRID_BOTTOM_PADDING])
-        self.main_anchor = AnchorLayout(anchor_x="center", anchor_y="center")
+        # --- główna siatka ---
+        self.main_container = BoxLayout(
+            size_hint_y=1,
+            padding=[0, UI.MAIN_GRID_TOP_PADDING, 0, UI.MAIN_GRID_BOTTOM_PADDING],
+        )
+        self.main_anchor = AnchorLayout(anchor_x="center", anchor_y="bottom")
         self.grid = GridLayout(
             cols=4,
+            rows=6,
             spacing=UI.GRID_SPACING,
             size_hint=(None, None),
             row_force_default=True,
@@ -365,17 +502,14 @@ class CalculatorRoot(BoxLayout):
     def _build_extra_buttons(self):
         if self.extra_buttons:
             return
-
-        for _ in range(12):
+        for _ in range(8):
             btn = RoundedRectButton(text="", kind="op", font_size=UI.EXTRA_BTN_FONT_SIZE)
-            btn.size = self._page_dims()
+            btn.size = self._extra_dims()
             btn.bind(on_press=self.on_button)
             self.extra_buttons.append(btn)
             self.extra_grid.add_widget(btn)
 
     def _page_dims(self):
-        if self.expanded:
-            return UI.PAGE_BTN_SIZE
         return UI.PAGE_BTN_SIZE
 
     def _page_layout(self):
@@ -383,14 +517,17 @@ class CalculatorRoot(BoxLayout):
 
     def _refresh_page(self):
         items = self._page_layout().get(self.active_page, [])
+        extra_w, extra_h = self._extra_dims()
         page_w, page_h = self._page_dims()
 
         for btn, (label, kind) in zip(self.extra_buttons, items):
             btn.text = label
             btn.kind = kind
-            btn.size = (page_w, page_h)
+            btn.size = (extra_w, extra_h)
+            btn.text_size = btn.size
             btn.disabled = False
             btn.opacity = 1
+            btn._redraw()
 
         for btn in self.extra_buttons[len(items):]:
             btn.text = ""
@@ -398,192 +535,244 @@ class CalculatorRoot(BoxLayout):
             btn.opacity = 0
 
         for page, btn in self.page_buttons.items():
-            btn.kind = "keyboard" if page == self.active_page else "keyboard"
-            btn.size = self._page_dims()
+            btn.kind = "accent" if page == self.active_page else "keyboard"
+            btn.size = (page_w, page_h)
+            btn.text_size = btn.size
+            btn.disabled = False
+            btn._redraw()
 
     def set_page(self, instance):
         label_map = {btn.text: page for page, btn in self.page_buttons.items()}
         self.active_page = label_map.get(instance.text, "trig")
         self._refresh_page()
+        self._apply_grid_geometry()
 
+    # ─────────────────────────────────────────────────────────
+    # OBLICZENIA / WYNIK
+    # ─────────────────────────────────────────────────────────
+    
     def _update_live_result(self, *_):
         expr = self.display.text.strip()
         if not expr:
             self.result.text = ""
             return
         try:
-            self.result.text = calculate(expr).exact_text
+            res = calculate(expr, degree_mode=self.degree_mode)
+            self.result.text = self._format_result(res)
         except Exception:
             self.result.text = ""
 
+    def _format_result(self, res) -> str:
+        if is_exact_nice(res.value):
+            return res.exact_text
+        return f"≈ {res.decimal_text}"
+
+    # ─────────────────────────────────────────────────────────
+    # KURSOR
+    # ─────────────────────────────────────────────────────────
     def _set_cursor_index(self, index: int):
         index = max(0, min(index, len(self.display.text)))
         self.display.focus = True
         Clock.schedule_once(
-            lambda dt: setattr(self.display, "cursor", self.display.get_cursor_from_index(index)),
+            lambda dt: setattr(
+                self.display, "cursor", self.display.get_cursor_from_index(index)
+            ),
             0,
         )
 
+    # ─────────────────────────────────────────────────────────
+    # ROZMIARY / ANIMACJE
+    # ─────────────────────────────────────────────────────────
     def _main_dims(self) -> tuple[float, float]:
         return UI.MAIN_BTN_EXPANDED if self.expanded else UI.MAIN_BTN_NORMAL
 
     def _extra_dims(self) -> tuple[float, float]:
         return UI.EXTRA_BTN_SIZE
 
-    def _animate_button_group(self, buttons: list[RoundedRectButton], width: float, height: float, d: float):
-        for btn in buttons:
-            Animation.cancel_all(btn)
-            Animation(size=(width, height), d=d, t="out_quad").start(btn)
-
     def _apply_grid_geometry(self):
         main_w, main_h = self._main_dims()
         extra_w, extra_h = self._extra_dims()
+        page_w, page_h = self._page_dims()
         gap = UI.GRID_SPACING
 
+        self.main_container.padding = [
+            0,
+            UI.MAIN_GRID_TOP_PADDING,
+            0,
+            UI.MAIN_GRID_EXPANDED_BOTTOM_PADDING if self.expanded and hasattr(UI, "MAIN_GRID_EXPANDED_BOTTOM_PADDING") else UI.MAIN_GRID_BOTTOM_PADDING,
+        ]
+
+        # Główna siatka
         self.grid.col_default_width = main_w
         self.grid.row_default_height = main_h
         self.grid.width = 4 * main_w + 3 * gap
-        self.grid.height = 5 * main_h + 4 * gap
+        self.grid.height = 6 * main_h + 5 * gap
+        for btn in self.main_buttons:
+            Animation.cancel_all(btn)
+            btn.size = (main_w, main_h)
+            btn.text_size = btn.size
+
+        # Zakładki
+        self.page_grid.col_default_width = page_w
+        self.page_grid.row_default_height = page_h
+        self.page_grid.width = 4 * page_w + 3 * gap
+        self.page_grid.height = page_h
+        for btn in self.page_buttons.values():
+            Animation.cancel_all(btn)
+            btn.size = (page_w, page_h)
+            btn.text_size = btn.size
 
         if self.expanded and self.extra_buttons:
             self.extra_grid.col_default_width = extra_w
             self.extra_grid.row_default_height = extra_h
             self.extra_grid.width = 4 * extra_w + 3 * gap
-            self.extra_grid.height = 3 * extra_h + 2 * gap
-            self.extra_container.height = self.page_bar.height + self.extra_grid.height + gap
+            self.extra_grid.height = 2 * extra_h + gap
+            for btn in self.extra_buttons:
+                Animation.cancel_all(btn)
+                btn.size = (extra_w, extra_h)
+                btn.text_size = btn.size
+            self.extra_anchor.height = self.extra_grid.height
+            self.extra_container.height = (
+                self.page_bar.height + self.extra_anchor.height + UI.KEYBOARD_PANEL_SPACING
+            )
+            self.extra_grid.do_layout()
+            self.extra_anchor.do_layout()
+            self.page_grid.do_layout()
+            self.page_bar.do_layout()
+            self.extra_container.do_layout()
         else:
+            self.extra_anchor.height = 0
             self.extra_container.height = 0
+            self.extra_container.do_layout()
+
+        self.grid.do_layout()
+        self.main_anchor.do_layout()
+        self.main_container.do_layout()
+        self.keyboard_panel.do_layout()
 
     def _reflow_keyboard(self, *_):
         self._apply_grid_geometry()
-        main_w, main_h = self._main_dims()
-        page_w, page_h = self._page_dims()
-        self._animate_button_group(self.main_buttons, main_w, main_h, d=UI.BTN_ANIM_NORMAL)
-        self._animate_button_group(list(self.page_buttons.values()), page_w, page_h, d=UI.BTN_ANIM_NORMAL)
-        if self.expanded and self.extra_buttons:
-            self._animate_button_group(self.extra_buttons, *self._extra_dims(), d=UI.BTN_ANIM_NORMAL)
-            self.extra_container.opacity = 1
-            self.extra_container.disabled = False
-        else:
-            self.extra_container.opacity = 0
-            self.extra_container.disabled = True
 
     def toggle_expand(self, *_):
         self.expanded = not self.expanded
+        Animation.cancel_all(self.extra_container)
 
         if self.expanded:
-            self._animate_button_group(self.main_buttons, *self._main_dims(), d=UI.BTN_ANIM_EXPAND)
-            self._animate_button_group(list(self.page_buttons.values()), *self._page_dims(), d=UI.BTN_ANIM_EXPAND)
-            self._animate_button_group(self.extra_buttons, *self._extra_dims(), d=UI.BTN_ANIM_EXPAND)
             self.extra_container.disabled = False
-            Animation(
-                height=self.page_bar.height + self._extra_dims()[1] * 3 + dp(6) * 3,
-                opacity=1,
-                d=UI.EXTRA_PANEL_ANIM,
-                t="out_cubic",
-            ).start(self.extra_container)
+            self._apply_grid_geometry()
+            self._refresh_page()
+            Animation(opacity=1, d=UI.EXTRA_PANEL_ANIM, t="out_cubic").start(
+                self.extra_container
+            )
         else:
-            self._animate_button_group(self.main_buttons, *self._main_dims(), d=UI.BTN_ANIM_EXPAND)
-            self._animate_button_group(list(self.page_buttons.values()), *self._page_dims(), d=UI.BTN_ANIM_EXPAND)
-            Animation(height=0, opacity=0, d=UI.EXTRA_PANEL_ANIM, t="out_cubic").start(self.extra_container)
             self.extra_container.disabled = True
+            self.extra_container.opacity = 0
+            self._apply_grid_geometry()
 
-        Clock.schedule_once(self._reflow_keyboard, 0)
+    # ─────────────────────────────────────────────────────────
+    # TRYB KĄTOWY
+    # ─────────────────────────────────────────────────────────
+    def toggle_degree(self, *_):
+        self.degree_mode = not self.degree_mode
+        self.mode_btn.text = "DEG" if self.degree_mode else "RAD"
+        self._update_live_result()
 
-    def _insert_text(self, t: str):
+    # ─────────────────────────────────────────────────────────
+    # WSTAWIANIE TEKSTU
+    # ─────────────────────────────────────────────────────────
+    def _insert_template(self, template: str, cursor_offset: int = 0):
         pos = self.display.cursor_index()
         text = self.display.text
-        self.display.text = text[:pos] + t + text[pos:]
-        self._set_cursor_index(pos + len(t))
+        self.display.text = text[:pos] + template + text[pos:]
+        self._set_cursor_index(pos + len(template) + cursor_offset)
 
+    def _ans_text(self) -> str | None:
+        if self._last_value is None:
+            return None
+        if isinstance(self._last_value, (list, tuple)):
+            if not self._last_value:
+                return None
+            return str(self._last_value[0])
+        return sstr(self._last_value)
+
+    # ─────────────────────────────────────────────────────────
+    # OBSŁUGA PRZYCISKÓW
+    # ─────────────────────────────────────────────────────────
     def on_button(self, instance):
         t = instance.text
         self.display.focus = True
-        pos = self.display.cursor_index()
-        text = self.display.text
 
+        # --- CA (clear all) ---
         if t == "CA":
             self.display.text = ""
             self.result.text = ""
             self._set_cursor_index(0)
             return
 
+        # --- DEL (backspace) ---
         if t == "DEL":
+            pos = self.display.cursor_index()
             if pos > 0:
-                self.display.text = text[:pos - 1] + text[pos:]
+                self.display.text = (
+                    self.display.text[: pos - 1] + self.display.text[pos:]
+                )
                 self._set_cursor_index(pos - 1)
             return
 
+        # --- strzałki ---
         if t == "<-":
+            pos = self.display.cursor_index()
             if pos > 0:
                 self._set_cursor_index(pos - 1)
             return
-
         if t == "->":
-            if pos < len(text):
+            pos = self.display.cursor_index()
+            if pos < len(self.display.text):
                 self._set_cursor_index(pos + 1)
             return
 
+        # --- = (oblicz / rozwiąż) ---
         if t == "=":
+            expr = self.display.text
+            if not expr.strip():
+                return
+            # auto-domykanie nawiasów
+            balance = expr.count("(") - expr.count(")")
+            if balance > 0:
+                expr = expr + ")" * balance
+                self.display.text = expr
             try:
-                res = calculate(self.display.text)
-                self.result.text = res.exact_text
+                res = calculate(expr, degree_mode=self.degree_mode)
+                self._last_value = res.value
+                self.result.text = self._format_result(res)
             except Exception:
                 self.result.text = "ERROR"
             return
 
-        if t == ",":
-            t = "."
-
-        if t == "π":
-            t = "pi"
-
-        if t == "√":
-            t = "sqrt("
-
-        if t == "x²":
-            t = "**2"
-
-        if t == "x³":
-            t = "**3"
-
-        if t == "1/x":
-            t = "1/("
-
-        if t == "10^":
-            t = "10**"
-
-        if t == "e^":
-            t = "E**"
-
-        if t == "|x|":
-            t = "Abs("
-
+        # --- ans (wstaw ostatni wynik) ---
         if t == "ans":
-            if self.result.text:
-                t = self.result.text
-            else:
-                return
+            txt = self._ans_text()
+            if txt is not None:
+                self._insert_template(txt, 0)
+            return
 
-        if t in {"sin", "cos", "tan", "asin", "acos", "atan", "log", "ln", "exp", "solve"}:
-            t += "("
+        # --- deg / rad (z zakładki "More") ---
+        if t in {"deg", "rad"}:
+            self.toggle_degree()
+            return
 
-        if t == "%":
-            t = "/100"
+        # --- pozostałe: mapa wstawień ---
+        insert, offset = BUTTON_INSERTS.get(t, (t, 0))
+        if insert:
+            self._insert_template(insert, offset)
 
-        if t == "!":
-            t = "!"
 
-        if t == "rand":
-            t = "Rational(1,2)"
+    def on_touch_down(self, touch):
+        for name, btn in [("RAD", self.mode_btn), ("EXPAND", self._expand_btn_ref)]:
+            if btn and btn.collide_point(*touch.pos):
+                print(f"[HIT] {name} collide=True touch={touch.pos} btn.pos={btn.pos} btn.size={btn.size}")
+        return super().on_touch_down(touch)
 
-        if t == "deg":
-            t = "deg"
-
-        if t == "rad":
-            t = "rad"
-
-        self._insert_text(t)
 
 
 class CalculatorApp(App):
